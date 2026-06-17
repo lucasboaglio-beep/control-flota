@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import {
   Truck, Users, FileWarning, Gauge, Shield, LogOut, Plus, Trash2, Pencil,
   X, AlertTriangle, CheckCircle2, Clock, LayoutDashboard, ChevronRight, Printer, Wrench,
-  Fuel, ScrollText
+  Fuel, ScrollText, Building2, CircleDot
 } from "lucide-react";
 
 // ========== Conexión a Supabase ==========
@@ -24,6 +24,8 @@ const FIELD_MAP = {
   reparaciones: { camionId: "camion_id", fechaEgreso: "fecha_egreso", proximaRevision: "proxima_revision" },
   combustible: { camionId: "camion_id", conductorId: "conductor_id", precioLitro: "precio_litro", tanqueLleno: "tanque_lleno" },
   multas: { camionId: "camion_id", conductorId: "conductor_id", vencimientoPago: "vencimiento_pago" },
+  neumaticos: { camionId: "camion_id", fechaColocacion: "fecha_colocacion", kmColocacion: "km_colocacion" },
+  rotaciones: { neumaticoId: "neumatico_id" },
   usuarios: {},
 };
 
@@ -110,6 +112,32 @@ function persistDiff(table, prev, next) {
   }
 }
 
+// Hook para la configuración de la empresa (una sola fila en la tabla config).
+function useEmpresaConfig() {
+  const [empresa, setEmpresa] = useState({ razonSocial: "" });
+
+  useEffect(() => {
+    let activo = true;
+    supabase.from("config").select("*").eq("id", "empresa").maybeSingle().then(({ data, error }) => {
+      if (!activo) return;
+      if (error) { console.error("Error cargando config:", error.message); return; }
+      if (data) setEmpresa({ razonSocial: data.razon_social || "" });
+    });
+    return () => { activo = false; };
+  }, []);
+
+  const guardarEmpresa = async (nueva) => {
+    setEmpresa(nueva); // optimista
+    const { error } = await supabase
+      .from("config")
+      .upsert({ id: "empresa", razon_social: nueva.razonSocial });
+    if (error) console.error("Error guardando config:", error.message);
+    return !error;
+  };
+
+  return [empresa, guardarEmpresa];
+}
+
 // ---------- Helpers ----------
 const todayISO = () => new Date().toISOString().slice(0, 10);
 
@@ -190,7 +218,7 @@ const SEED_KM = [
   },
 ];
 
-const SECTIONS = ["dashboard", "flota", "reparaciones", "combustible", "multas", "conductores", "vencimientos", "km", "usuarios"];
+const SECTIONS = ["dashboard", "flota", "reparaciones", "neumaticos", "combustible", "multas", "conductores", "vencimientos", "km", "usuarios", "empresa"];
 
 const SEED_USERS = [
   {
@@ -211,24 +239,28 @@ const SECTION_LABELS = {
   dashboard: "Panel",
   flota: "Flota",
   reparaciones: "Reparaciones",
+  neumaticos: "Neumáticos",
   combustible: "Combustible",
   multas: "Multas",
   conductores: "Conductores",
   vencimientos: "Vencimientos",
   km: "Viajes",
   usuarios: "Usuarios y permisos",
+  empresa: "Datos de la empresa",
 };
 
 const NAV_ICONS = {
   dashboard: LayoutDashboard,
   flota: Truck,
   reparaciones: Wrench,
+  neumaticos: CircleDot,
   combustible: Fuel,
   multas: ScrollText,
   conductores: Users,
   vencimientos: FileWarning,
   km: Gauge,
   usuarios: Shield,
+  empresa: Building2,
 };
 
 const REPARACION_ESTADOS = ["Pendiente", "En proceso", "Finalizada"];
@@ -270,6 +302,63 @@ const SEED_MULTAS = [
   { id: "m1", camionId: "c1", conductorId: "d1", fecha: "2026-05-28", infraccion: "Exceso de velocidad (Ruta 9, km 145)", monto: 95000, vencimientoPago: "2026-06-28", estado: "Pendiente", acta: "A-2026-04512" },
   { id: "m2", camionId: "c3", conductorId: "d3", fecha: "2026-05-15", infraccion: "Falta de luces reglamentarias", monto: 42000, vencimientoPago: "2026-06-15", estado: "Pagada", acta: "A-2026-03987" },
   { id: "m3", camionId: "c2", conductorId: "d2", fecha: "2026-06-02", infraccion: "Estacionamiento en zona prohibida", monto: 28000, vencimientoPago: "2026-07-02", estado: "En descargo", acta: "A-2026-05120" },
+];
+
+// Posiciones según el tipo de unidad
+const POSICIONES_TRACTORA = [
+  "Delantera izquierda",
+  "Delantera derecha",
+  "Trasera izq. externa",
+  "Trasera izq. interna",
+  "Trasera der. externa",
+  "Trasera der. interna",
+  "Auxilio",
+];
+
+// Semi con disposición 2+1: tres ejes con rueda doble (ext + int) por lado = 12 gomas
+const POSICIONES_ARRASTRE = [
+  "Eje 1 izq. externa",
+  "Eje 1 izq. interna",
+  "Eje 1 der. externa",
+  "Eje 1 der. interna",
+  "Eje 2 izq. externa",
+  "Eje 2 izq. interna",
+  "Eje 2 der. externa",
+  "Eje 2 der. interna",
+  "Eje direccional izq. externa",
+  "Eje direccional izq. interna",
+  "Eje direccional der. externa",
+  "Eje direccional der. interna",
+  "Auxilio",
+];
+
+// Devuelve las posiciones correctas según el tipo de la unidad (camión).
+function posicionesPara(camion) {
+  if (camion && camion.tipo === "Arrastre") return POSICIONES_ARRASTRE;
+  return POSICIONES_TRACTORA;
+}
+
+// Lista combinada (para ordenar y para casos sin unidad conocida)
+const NEUMATICO_POSICIONES = [...POSICIONES_TRACTORA, ...POSICIONES_ARRASTRE.filter((p) => p !== "Auxilio")];
+
+const NEUMATICO_ESTADOS = ["Nueva", "Usada", "Recapada", "A recapar", "Descartada"];
+const NEUMATICO_ESTADO_META = {
+  Nueva: { color: "#3FB950", bg: "rgba(63,185,80,0.12)" },
+  Usada: { color: "#58A6FF", bg: "rgba(88,166,255,0.14)" },
+  Recapada: { color: "#F5A623", bg: "rgba(245,166,35,0.14)" },
+  "A recapar": { color: "#F5A623", bg: "rgba(245,166,35,0.14)" },
+  Descartada: { color: "#6B7785", bg: "rgba(107,119,133,0.14)" },
+};
+
+const SEED_NEUMATICOS = [
+  { id: "n1", camionId: "c1", posicion: "Delantera izquierda", marca: "Bridgestone", medida: "295/80 R22.5", estado: "Nueva", fechaColocacion: "2026-03-10", kmColocacion: 145000 },
+  { id: "n2", camionId: "c1", posicion: "Delantera derecha", marca: "Bridgestone", medida: "295/80 R22.5", estado: "Nueva", fechaColocacion: "2026-03-10", kmColocacion: 145000 },
+  { id: "n3", camionId: "c1", posicion: "Trasera izq. externa", marca: "Firestone", medida: "295/80 R22.5", estado: "Recapada", fechaColocacion: "2026-01-15", kmColocacion: 120000 },
+];
+
+// Historial de rotaciones de neumáticos
+const SEED_ROTACIONES = [
+  { id: "rot1", neumaticoId: "n3", fecha: "2026-05-20", km: 148000, desde: "Trasera der. externa", hasta: "Trasera izq. externa", nota: "Rotación por desgaste parejo" },
 ];
 
 // ---------- UI atoms ----------
@@ -357,14 +446,6 @@ function Login({ users, onLogin }) {
           {error && <p className="form-error">{error}</p>}
           <button type="submit" className="btn btn-primary btn-block">Ingresar</button>
         </form>
-        <div className="login-hint">
-          <p>Usuarios de prueba</p>
-          <ul>
-            <li><span>admin</span> / admin123 — acceso total</li>
-            <li><span>despachante</span> / 1234 — km y consultas</li>
-            <li><span>taller</span> / 1234 — flota y vencimientos</li>
-          </ul>
-        </div>
       </div>
     </div>
   );
@@ -470,7 +551,8 @@ function Dashboard({ camiones, conductores, km }) {
 // ---------- Flota ----------
 function Flota({ camiones, setCamiones, canEdit }) {
   const [editing, setEditing] = useState(null);
-  const blank = { patente: "", marca: "", modelo: "", anio: "", estado: "Activo", vtv: "", matafuego: "" };
+  const [tipoFiltro, setTipoFiltro] = useState("todas");
+  const blank = { patente: "", marca: "", modelo: "", anio: "", estado: "Activo", vtv: "", matafuego: "", tipo: "Tractora" };
 
   const save = (data) => {
     if (data.id) {
@@ -483,6 +565,18 @@ function Flota({ camiones, setCamiones, canEdit }) {
 
   const remove = (id) => setCamiones((prev) => prev.filter((c) => c.id !== id));
 
+  const nuevaUnidad = (tipo) => setEditing({ ...blank, tipo });
+
+  const lista = camiones.filter((c) => {
+    if (tipoFiltro === "todas") return true;
+    // las unidades viejas sin tipo se consideran Tractora por defecto
+    const t = c.tipo || "Tractora";
+    return t === tipoFiltro;
+  });
+
+  const tractoras = camiones.filter((c) => (c.tipo || "Tractora") === "Tractora").length;
+  const arrastres = camiones.filter((c) => c.tipo === "Arrastre").length;
+
   return (
     <div className="page">
       <header className="page-header">
@@ -491,27 +585,49 @@ function Flota({ camiones, setCamiones, canEdit }) {
           <h2 className="page-title">Flota</h2>
         </div>
         {canEdit && (
-          <button className="btn btn-primary" onClick={() => setEditing(blank)}>
-            <Plus size={16} /> Agregar camión
-          </button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button className="btn btn-primary" onClick={() => nuevaUnidad("Tractora")}>
+              <Plus size={16} /> Agregar unidad tractora
+            </button>
+            <button className="btn btn-ghost" onClick={() => nuevaUnidad("Arrastre")}>
+              <Plus size={16} /> Agregar unidad de arrastre
+            </button>
+          </div>
         )}
       </header>
 
-      {camiones.length === 0 ? (
-        <EmptyState icon={Truck} title="No hay camiones" hint="Agrega el primer vehículo de la flota." />
+      <div className="filter-bar">
+        <Field label="Tipo de unidad">
+          <select value={tipoFiltro} onChange={(e) => setTipoFiltro(e.target.value)}>
+            <option value="todas">Todas las unidades ({camiones.length})</option>
+            <option value="Tractora">Tractoras ({tractoras})</option>
+            <option value="Arrastre">De arrastre ({arrastres})</option>
+          </select>
+        </Field>
+      </div>
+
+      {lista.length === 0 ? (
+        <EmptyState icon={Truck} title="No hay unidades" hint="Agrega la primera unidad de la flota." />
       ) : (
         <div className="table-wrap">
           <table className="data-table">
             <thead>
               <tr>
-                <th>Patente</th><th>Marca / Modelo</th><th>Año</th><th>Estado</th><th>VTV</th><th>Matafuegos</th>
+                <th>Patente</th><th>Tipo</th><th>Marca / Modelo</th><th>Año</th><th>Estado</th><th>VTV</th><th>Matafuegos</th>
                 {canEdit && <th aria-label="Acciones" />}
               </tr>
             </thead>
             <tbody>
-              {camiones.map((c) => (
+              {lista.map((c) => {
+                const tipo = c.tipo || "Tractora";
+                return (
                 <tr key={c.id}>
                   <td className="mono">{c.patente}</td>
+                  <td>
+                    <span className={`tag ${tipo === "Arrastre" ? "tag-arrastre" : "tag-tractora"}`}>
+                      {tipo === "Arrastre" ? "Arrastre" : "Tractora"}
+                    </span>
+                  </td>
                   <td>{c.marca} {c.modelo}</td>
                   <td className="mono">{c.anio}</td>
                   <td><span className={`tag tag-${c.estado === "Activo" ? "ok" : "neutral"}`}>{c.estado}</span></td>
@@ -524,14 +640,20 @@ function Flota({ camiones, setCamiones, canEdit }) {
                     </td>
                   )}
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
       )}
 
       {editing && (
-        <Modal title={editing.id ? "Editar camión" : "Agregar camión"} onClose={() => setEditing(null)}>
+        <Modal
+          title={editing.id
+            ? `Editar ${(editing.tipo || "Tractora") === "Arrastre" ? "unidad de arrastre" : "unidad tractora"}`
+            : `Agregar ${editing.tipo === "Arrastre" ? "unidad de arrastre" : "unidad tractora"}`}
+          onClose={() => setEditing(null)}
+        >
           <CamionForm initial={editing} onSave={save} />
         </Modal>
       )}
@@ -544,6 +666,12 @@ function CamionForm({ initial, onSave }) {
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
   return (
     <form className="form-grid" onSubmit={(e) => { e.preventDefault(); onSave(form); }}>
+      <Field label="Tipo de unidad">
+        <select value={form.tipo || "Tractora"} onChange={set("tipo")}>
+          <option value="Tractora">Unidad tractora (camión)</option>
+          <option value="Arrastre">Unidad de arrastre (semi / acoplado)</option>
+        </select>
+      </Field>
       <Field label="Patente"><input required value={form.patente} onChange={set("patente")} placeholder="AB123CD" /></Field>
       <Field label="Marca"><input required value={form.marca} onChange={set("marca")} placeholder="Scania" /></Field>
       <Field label="Modelo"><input required value={form.modelo} onChange={set("modelo")} placeholder="R450" /></Field>
@@ -1688,6 +1816,337 @@ function MultaForm({ initial, onSave, camiones, conductores }) {
   );
 }
 
+// ---------- Neumáticos ----------
+function NeumaticoPill({ estado }) {
+  const meta = NEUMATICO_ESTADO_META[estado] || NEUMATICO_ESTADO_META["Usada"];
+  return (
+    <span className="status-pill" style={{ color: meta.color, background: meta.bg, borderColor: meta.color }}>
+      <span className="status-dot" style={{ background: meta.color }} />
+      {estado}
+    </span>
+  );
+}
+
+function Neumaticos({ neumaticos, setNeumaticos, rotaciones, setRotaciones, camiones, canEdit }) {
+  const [editing, setEditing] = useState(null);
+  const [rotando, setRotando] = useState(null); // neumático que se está rotando
+  const [verHistorial, setVerHistorial] = useState(null);
+  const [camionFiltro, setCamionFiltro] = useState("todas");
+
+  const blank = {
+    camionId: camiones[0]?.id || "", posicion: NEUMATICO_POSICIONES[0], marca: "", medida: "",
+    estado: "Nueva", fechaColocacion: todayISO(), kmColocacion: "",
+  };
+
+  const save = (data) => {
+    const payload = { ...data, kmColocacion: data.kmColocacion !== "" ? Number(data.kmColocacion) : "" };
+    if (data.id) {
+      setNeumaticos((prev) => prev.map((n) => (n.id === data.id ? payload : n)));
+    } else {
+      setNeumaticos((prev) => [...prev, { ...payload, id: "n" + Date.now() }]);
+    }
+    setEditing(null);
+  };
+  const remove = (id) => {
+    setNeumaticos((prev) => prev.filter((n) => n.id !== id));
+  };
+
+  const guardarRotacion = (rot) => {
+    // Registrar la rotación en el historial y mover el neumático a la nueva posición/unidad
+    const nuevo = {
+      ...rot,
+      km: rot.km !== "" ? Number(rot.km) : "",
+      id: "rot" + Date.now(),
+    };
+    setRotaciones((prev) => [...prev, nuevo]);
+    setNeumaticos((prev) => prev.map((n) =>
+      n.id === rot.neumaticoId ? { ...n, camionId: rot.camionIdDestino, posicion: rot.hasta } : n
+    ));
+    setRotando(null);
+  };
+
+  const camionLabel = (id) => {
+    const c = camiones.find((c) => c.id === id);
+    return c ? c.patente : "—";
+  };
+
+  const lista = neumaticos
+    .filter((n) => camionFiltro === "todas" || n.camionId === camionFiltro)
+    .sort((a, b) => NEUMATICO_POSICIONES.indexOf(a.posicion) - NEUMATICO_POSICIONES.indexOf(b.posicion));
+
+  const aRecapar = neumaticos.filter((n) => n.estado === "A recapar").length;
+  const historialDe = (neumaticoId) => rotaciones
+    .filter((r) => r.neumaticoId === neumaticoId)
+    .sort((a, b) => b.fecha.localeCompare(a.fecha));
+
+  return (
+    <div className="page">
+      <header className="page-header">
+        <div>
+          <p className="page-eyebrow">Cubiertas</p>
+          <h2 className="page-title">Neumáticos</h2>
+        </div>
+        {canEdit && (
+          <button className="btn btn-primary" onClick={() => setEditing(blank)} disabled={!camiones.length}>
+            <Plus size={16} /> Agregar neumático
+          </button>
+        )}
+      </header>
+
+      <div className="kpi-grid">
+        <div className="kpi-card">
+          <CircleDot size={20} />
+          <p className="kpi-value">{neumaticos.length}</p>
+          <p className="kpi-label">Neumáticos registrados</p>
+          <p className="kpi-sub">toda la flota</p>
+        </div>
+        <div className="kpi-card kpi-warning">
+          <AlertTriangle size={20} />
+          <p className="kpi-value">{aRecapar}</p>
+          <p className="kpi-label">A recapar</p>
+          <p className="kpi-sub">requieren atención</p>
+        </div>
+        <div className="kpi-card">
+          <ChevronRight size={20} />
+          <p className="kpi-value">{rotaciones.length}</p>
+          <p className="kpi-label">Rotaciones</p>
+          <p className="kpi-sub">historial total</p>
+        </div>
+      </div>
+
+      <div className="filter-bar">
+        <Field label="Unidad">
+          <select value={camionFiltro} onChange={(e) => setCamionFiltro(e.target.value)}>
+            <option value="todas">Todas las unidades</option>
+            {camiones.map((c) => <option key={c.id} value={c.id}>{c.patente} — {c.marca} {c.modelo}</option>)}
+          </select>
+        </Field>
+      </div>
+
+      {lista.length === 0 ? (
+        <EmptyState icon={CircleDot} title="Sin neumáticos" hint="Agrega el primer neumático para la unidad seleccionada." />
+      ) : (
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Unidad</th><th>Posición</th><th>Marca</th><th>Medida</th><th>Estado</th><th>Colocación</th><th>Km</th>
+                {canEdit && <th aria-label="Acciones" />}
+              </tr>
+            </thead>
+            <tbody>
+              {lista.map((n) => {
+                const hist = historialDe(n.id);
+                return (
+                <tr key={n.id}>
+                  <td className="mono">{camionLabel(n.camionId)}</td>
+                  <td>{n.posicion}</td>
+                  <td>{n.marca}</td>
+                  <td className="mono">{n.medida}</td>
+                  <td><NeumaticoPill estado={n.estado} /></td>
+                  <td className="mono">{formatDate(n.fechaColocacion)}</td>
+                  <td className="mono">{n.kmColocacion ? Number(n.kmColocacion).toLocaleString("es-AR") : "—"}</td>
+                  {canEdit && (
+                    <td className="actions-cell">
+                      <button className="icon-btn" title="Rotar" onClick={() => setRotando(n)} aria-label="Rotar"><ChevronRight size={15} /></button>
+                      {hist.length > 0 && (
+                        <button className="icon-btn" title="Ver historial" onClick={() => setVerHistorial(n)} aria-label="Historial"><ScrollText size={15} /></button>
+                      )}
+                      <button className="icon-btn" onClick={() => setEditing(n)} aria-label="Editar"><Pencil size={15} /></button>
+                      <button className="icon-btn icon-btn-danger" onClick={() => remove(n.id)} aria-label="Eliminar"><Trash2 size={15} /></button>
+                    </td>
+                  )}
+                </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {editing && (
+        <Modal title={editing.id ? "Editar neumático" : "Agregar neumático"} onClose={() => setEditing(null)}>
+          <NeumaticoForm initial={editing} onSave={save} camiones={camiones} />
+        </Modal>
+      )}
+
+      {rotando && (
+        <Modal title="Registrar rotación" onClose={() => setRotando(null)}>
+          <RotacionForm neumatico={rotando} camiones={camiones} onSave={guardarRotacion} />
+        </Modal>
+      )}
+
+      {verHistorial && (
+        <Modal title={`Historial de rotaciones — ${verHistorial.posicion}`} onClose={() => setVerHistorial(null)}>
+          <div style={{ padding: 4 }}>
+            {historialDe(verHistorial.id).length === 0 ? (
+              <p style={{ color: "var(--text-dim)", fontSize: 13 }}>Sin rotaciones registradas.</p>
+            ) : (
+              <ul className="alert-list">
+                {historialDe(verHistorial.id).map((r) => (
+                  <li key={r.id} className="alert-row" style={{ borderLeftColor: "var(--accent)" }}>
+                    <div>
+                      <p className="alert-subject">{r.desde} <ChevronRight size={12} className="inline-icon" /> {r.hasta}</p>
+                      <p className="alert-type">{formatDate(r.fecha)} · {r.km ? Number(r.km).toLocaleString("es-AR") + " km" : "sin km"}{r.nota ? ` · ${r.nota}` : ""}</p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function NeumaticoForm({ initial, onSave, camiones }) {
+  const [form, setForm] = useState(initial);
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+  const camionSel = camiones.find((c) => c.id === form.camionId);
+  const posiciones = posicionesPara(camionSel);
+
+  // Si cambia la unidad y la posición actual ya no existe para ese tipo, la reseteo
+  const cambiarCamion = (e) => {
+    const nuevoId = e.target.value;
+    const nuevoCamion = camiones.find((c) => c.id === nuevoId);
+    const nuevasPos = posicionesPara(nuevoCamion);
+    setForm((f) => ({
+      ...f,
+      camionId: nuevoId,
+      posicion: nuevasPos.includes(f.posicion) ? f.posicion : nuevasPos[0],
+    }));
+  };
+
+  return (
+    <form className="form-grid" onSubmit={(e) => { e.preventDefault(); onSave(form); }}>
+      <Field label="Unidad">
+        <select required value={form.camionId} onChange={cambiarCamion}>
+          {camiones.map((c) => <option key={c.id} value={c.id}>{c.patente} — {c.marca} {c.modelo}{c.tipo === "Arrastre" ? " (arrastre)" : ""}</option>)}
+        </select>
+      </Field>
+      <Field label="Posición">
+        <select value={form.posicion} onChange={set("posicion")}>
+          {posiciones.map((p) => <option key={p} value={p}>{p}</option>)}
+        </select>
+      </Field>
+      <Field label="Marca"><input required value={form.marca} onChange={set("marca")} placeholder="Bridgestone" /></Field>
+      <Field label="Medida"><input value={form.medida} onChange={set("medida")} placeholder="295/80 R22.5" /></Field>
+      <Field label="Estado">
+        <select value={form.estado} onChange={set("estado")}>
+          {NEUMATICO_ESTADOS.map((e) => <option key={e} value={e}>{e}</option>)}
+        </select>
+      </Field>
+      <Field label="Fecha de colocación"><input type="date" value={form.fechaColocacion} onChange={set("fechaColocacion")} /></Field>
+      <Field label="Km de colocación"><input type="number" value={form.kmColocacion} onChange={set("kmColocacion")} placeholder="150000" /></Field>
+      <div className="form-actions">
+        <button type="submit" className="btn btn-primary">Guardar</button>
+      </div>
+    </form>
+  );
+}
+
+function RotacionForm({ neumatico, camiones, onSave }) {
+  const [form, setForm] = useState({
+    neumaticoId: neumatico.id,
+    fecha: todayISO(),
+    km: "",
+    desde: neumatico.posicion,
+    camionIdDestino: neumatico.camionId,
+    hasta: neumatico.posicion,
+    nota: "",
+  });
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+  const camionDestino = camiones.find((c) => c.id === form.camionIdDestino);
+  const posiciones = posicionesPara(camionDestino);
+
+  const cambiarDestino = (e) => {
+    const nuevoId = e.target.value;
+    const nuevoCamion = camiones.find((c) => c.id === nuevoId);
+    const nuevasPos = posicionesPara(nuevoCamion);
+    setForm((f) => ({
+      ...f,
+      camionIdDestino: nuevoId,
+      hasta: nuevasPos.includes(f.hasta) ? f.hasta : nuevasPos[0],
+    }));
+  };
+
+  return (
+    <form className="form-grid" onSubmit={(e) => { e.preventDefault(); onSave(form); }}>
+      <p className="form-section-title">Posición actual: {neumatico.posicion}</p>
+      <Field label="Fecha de la rotación"><input type="date" required value={form.fecha} onChange={set("fecha")} /></Field>
+      <Field label="Km al momento"><input type="number" value={form.km} onChange={set("km")} placeholder="150000" /></Field>
+      <Field label="Mover a unidad">
+        <select value={form.camionIdDestino} onChange={cambiarDestino}>
+          {camiones.map((c) => <option key={c.id} value={c.id}>{c.patente} — {c.marca} {c.modelo}{c.tipo === "Arrastre" ? " (arrastre)" : ""}</option>)}
+        </select>
+      </Field>
+      <Field label="Nueva posición">
+        <select value={form.hasta} onChange={set("hasta")}>
+          {posiciones.map((p) => <option key={p} value={p}>{p}</option>)}
+        </select>
+      </Field>
+      <Field label="Nota (opcional)"><input value={form.nota} onChange={set("nota")} placeholder="Ej: Rotación por desgaste" /></Field>
+      <div className="form-actions">
+        <button type="submit" className="btn btn-primary">Registrar rotación</button>
+      </div>
+    </form>
+  );
+}
+
+// ---------- Datos de la empresa ----------
+function EmpresaConfig({ empresa, guardarEmpresa }) {
+  const [valor, setValor] = useState(empresa.razonSocial || "");
+  const [guardado, setGuardado] = useState(false);
+
+  // Sincronizar cuando llega el dato de la base
+  useEffect(() => { setValor(empresa.razonSocial || ""); }, [empresa.razonSocial]);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    const ok = await guardarEmpresa({ razonSocial: valor.trim() });
+    if (ok) {
+      setGuardado(true);
+      setTimeout(() => setGuardado(false), 2500);
+    }
+  };
+
+  return (
+    <div className="page">
+      <header className="page-header">
+        <div>
+          <p className="page-eyebrow">Configuración</p>
+          <h2 className="page-title">Datos de la empresa</h2>
+        </div>
+      </header>
+
+      <section className="panel" style={{ maxWidth: 560 }}>
+        <div className="panel-header">
+          <h3>Razón social</h3>
+          <span className="panel-sub">Aparece en el encabezado de la planilla de km impresa</span>
+        </div>
+        <form onSubmit={submit} style={{ padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
+          <Field label="Nombre de la empresa / Empleador">
+            <input
+              value={valor}
+              onChange={(e) => setValor(e.target.value)}
+              placeholder="Ej: Transporte San Martín S.R.L."
+            />
+          </Field>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <button type="submit" className="btn btn-primary">Guardar cambios</button>
+            {guardado && (
+              <span style={{ color: "var(--ok)", fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
+                <CheckCircle2 size={15} /> Guardado
+              </span>
+            )}
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+}
+
 // ---------- Usuarios y permisos ----------
 const PERMISO_OPTS = [
   { value: "ninguno", label: "Sin acceso" },
@@ -1699,7 +2158,7 @@ function Usuarios({ users, setUsers, currentUser }) {
   const [editing, setEditing] = useState(null);
   const blank = {
     usuario: "", clave: "", nombre: "", role: "custom",
-    permisos: { dashboard: "ver", flota: "ninguno", reparaciones: "ninguno", combustible: "ninguno", multas: "ninguno", conductores: "ninguno", vencimientos: "ninguno", km: "ninguno", usuarios: "ninguno" },
+    permisos: { dashboard: "ver", flota: "ninguno", reparaciones: "ninguno", neumaticos: "ninguno", combustible: "ninguno", multas: "ninguno", conductores: "ninguno", vencimientos: "ninguno", km: "ninguno", usuarios: "ninguno" },
   };
 
   const save = (data) => {
@@ -1740,7 +2199,7 @@ function Usuarios({ users, setUsers, currentUser }) {
                 <td><span className={`tag ${u.role === "admin" ? "tag-ok" : "tag-neutral"}`}>{u.role === "admin" ? "Administrador" : "Personalizado"}</span></td>
                 <td>
                   <div className="perm-chips">
-                    {SECTIONS.map((s) => (
+                    {SECTIONS.filter((s) => s !== "usuarios" && s !== "empresa").map((s) => (
                       u.permisos[s] !== "ninguno" && (
                         <span key={s} className={`perm-chip perm-${u.permisos[s]}`}>
                           {SECTION_LABELS[s]}: {u.permisos[s] === "editar" ? "editar" : "ver"}
@@ -1791,7 +2250,7 @@ function UsuarioForm({ initial, onSave }) {
       {form.role !== "admin" && (
         <div className="permiso-grid">
           <p className="field-label permiso-title">Permisos por sección</p>
-          {SECTIONS.filter((s) => s !== "usuarios").map((s) => (
+          {SECTIONS.filter((s) => s !== "usuarios" && s !== "empresa").map((s) => (
             <div className="permiso-row" key={s}>
               <span>{SECTION_LABELS[s]}</span>
               <div className="permiso-options">
@@ -1826,11 +2285,13 @@ export default function App() {
   const [conductores, setConductores] = useSupabaseTable("conductores");
   const [km, setKm] = useSupabaseTable("viajes");
   const [reparaciones, setReparaciones] = useSupabaseTable("reparaciones");
+  const [neumaticos, setNeumaticos] = useSupabaseTable("neumaticos");
+  const [rotaciones, setRotaciones] = useSupabaseTable("rotaciones");
   const [combustible, setCombustible] = useSupabaseTable("combustible");
   const [multas, setMultas] = useSupabaseTable("multas");
   const [section, setSection] = useState("dashboard");
   const [navOpen, setNavOpen] = useState(false);
-  const [empresa] = useState({ razonSocial: "Transporte Demo S.A." });
+  const [empresa, guardarEmpresa] = useEmpresaConfig();
 
   if (!currentUser) {
     return <AppStyles wrap><Login users={users} onLogin={(u) => { setCurrentUser(u); setSection("dashboard"); }} /></AppStyles>;
@@ -1840,7 +2301,11 @@ export default function App() {
   const liveUser = users.find((u) => u.id === currentUser.id) || currentUser;
   const permFor = (s) => (liveUser.role === "admin" ? "editar" : liveUser.permisos[s] || "ninguno");
 
-  const visibleSections = SECTIONS.filter((s) => permFor(s) !== "ninguno");
+  const soloAdmin = ["usuarios", "empresa"];
+  const visibleSections = SECTIONS.filter((s) => {
+    if (soloAdmin.includes(s)) return liveUser.role === "admin";
+    return permFor(s) !== "ninguno";
+  });
   if (!visibleSections.includes(section)) {
     if (visibleSections.length) setSection(visibleSections[0]);
   }
@@ -1857,6 +2322,9 @@ export default function App() {
       break;
     case "reparaciones":
       content = <Reparaciones reparaciones={reparaciones} setReparaciones={setReparaciones} camiones={camiones} canEdit={canEdit("reparaciones")} />;
+      break;
+    case "neumaticos":
+      content = <Neumaticos neumaticos={neumaticos} setNeumaticos={setNeumaticos} rotaciones={rotaciones} setRotaciones={setRotaciones} camiones={camiones} canEdit={canEdit("neumaticos")} />;
       break;
     case "combustible":
       content = <Combustible combustible={combustible} setCombustible={setCombustible} camiones={camiones} conductores={conductores} canEdit={canEdit("combustible")} />;
@@ -1875,6 +2343,9 @@ export default function App() {
       break;
     case "usuarios":
       content = <Usuarios users={users} setUsers={setUsers} currentUser={liveUser} />;
+      break;
+    case "empresa":
+      content = <EmpresaConfig empresa={empresa} guardarEmpresa={guardarEmpresa} />;
       break;
     default:
       content = null;
@@ -2090,8 +2561,11 @@ input[type="date"] { font-family: 'JetBrains Mono', monospace; }
 .topbar {
   display: none;
   align-items: center; gap: 12px;
-  padding: 14px 16px; border-bottom: 1px solid var(--border);
+  padding: 14px 16px;
+  padding-top: calc(14px + env(safe-area-inset-top, 0px));
+  border-bottom: 1px solid var(--border);
   background: var(--panel);
+  position: sticky; top: 0; z-index: 30;
 }
 .topbar-title { font-family: 'Oswald', sans-serif; font-weight: 600; font-size: 16px; margin: 0; }
 .main-content { flex: 1; padding: 28px; max-width: 1200px; width: 100%; }
@@ -2162,6 +2636,8 @@ input[type="date"] { font-family: 'JetBrains Mono', monospace; }
 .tag { font-size: 12px; padding: 3px 9px; border-radius: 100px; font-weight: 500; }
 .tag-ok { background: rgba(63,185,80,0.12); color: var(--ok); }
 .tag-neutral { background: var(--panel-2); color: var(--text-dim); }
+.tag-tractora { background: rgba(88,166,255,0.14); color: #58A6FF; }
+.tag-arrastre { background: rgba(245,166,35,0.14); color: var(--accent); }
 
 /* ---------- Modal ---------- */
 .modal-overlay {
@@ -2228,6 +2704,7 @@ input[type="date"] { font-family: 'JetBrains Mono', monospace; }
     position: fixed; left: 0; top: 0; bottom: 0; z-index: 40;
     transform: translateX(-100%); transition: transform 0.2s ease;
     width: 240px;
+    padding-top: calc(20px + env(safe-area-inset-top, 0px));
   }
   .app-shell.nav-open .sidebar { transform: translateX(0); }
   .topbar { display: flex; }
